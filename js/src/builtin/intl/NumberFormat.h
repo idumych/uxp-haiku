@@ -26,7 +26,10 @@ class NumberFormatObject : public NativeObject
 
     static constexpr uint32_t INTERNALS_SLOT = 0;
     static constexpr uint32_t UNUMBER_FORMAT_SLOT = 1;
-    static constexpr uint32_t SLOT_COUNT = 2;
+    // A UNumberFormatter, used instead of the UNumberFormat for style "unit",
+    // which the older unum API can't format.
+    static constexpr uint32_t UNUMBER_FORMATTER_SLOT = 2;
+    static constexpr uint32_t SLOT_COUNT = 3;
 
     static_assert(INTERNALS_SLOT == INTL_INTERNALS_OBJECT_SLOT,
                   "INTERNALS_SLOT must match self-hosting define for internals object slot");
@@ -75,4 +78,4 @@ FormatNumeric(JSContext* cx, UNumberFormat* nf, HandleValue x, MutableHandleValu
 
 } // namespace js
 
-#endif /* builtin_intl_NumberFormat_h */
+#endif /* builtin_intl_NumberFormat_h */

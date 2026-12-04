@@ -51,6 +51,9 @@ function resolveNumberFormatInternals(lazyNumberFormatData) {
     if (s === "currency") {
         internalProps.currency = lazyNumberFormatData.currency;
         internalProps.currencyDisplay = lazyNumberFormatData.currencyDisplay;
+    } else if (s === "unit") {
+        internalProps.unit = lazyNumberFormatData.unit;
+        internalProps.unitDisplay = lazyNumberFormatData.unitDisplay;
     }
 
     // Step 22.
@@ -246,6 +249,43 @@ function IsWellFormedCurrencyCode(currency) {
 }
 
 /**
+ * The simple units sanctioned for use in ECMAScript.
+ *
+ * Spec: ECMAScript Internationalization API Specification, 6.6.2 (Table 2).
+ */
+var sanctionedSimpleUnitIdentifiers = {
+    "acre": true, "bit": true, "byte": true, "celsius": true, "centimeter": true,
+    "day": true, "degree": true, "fahrenheit": true, "fluid-ounce": true, "foot": true,
+    "gallon": true, "gigabit": true, "gigabyte": true, "gram": true, "hectare": true,
+    "hour": true, "inch": true, "kilobit": true, "kilobyte": true, "kilogram": true,
+    "kilometer": true, "liter": true, "megabit": true, "megabyte": true, "meter": true,
+    "microsecond": true, "mile": true, "mile-scandinavian": true, "milliliter": true,
+    "millimeter": true, "millisecond": true, "minute": true, "month": true,
+    "nanosecond": true, "ounce": true, "percent": true, "petabyte": true, "pound": true,
+    "second": true, "stone": true, "terabit": true, "terabyte": true, "week": true,
+    "yard": true, "year": true,
+};
+
+/**
+ * Verifies that the given string is a well-formed unit identifier: a sanctioned
+ * simple unit, or two of them joined by "-per-".
+ *
+ * Spec: ECMAScript Internationalization API Specification, 6.6.1.
+ */
+function IsWellFormedUnitIdentifier(unit) {
+    assert(typeof unit === "string", "unit is a string value");
+    if (hasOwn(unit, sanctionedSimpleUnitIdentifiers))
+        return true;
+    var i = callFunction(std_String_indexOf, unit, "-per-");
+    if (i < 0)
+        return false;
+    var numerator = Substring(unit, 0, i);
+    var denominator = Substring(unit, i + 5, unit.length - i - 5);
+    return hasOwn(numerator, sanctionedSimpleUnitIdentifiers) &&
+           hasOwn(denominator, sanctionedSimpleUnitIdentifiers);
+}
+
+/**
  * Initializes an object as a NumberFormat.
  *
  * This method is complicated a moderate bit by its implementing initialization
@@ -264,11 +304,15 @@ function InitializeNumberFormat(numberFormat, thisValue, locales, options) {
     //
     //   {
     //     requestedLocales: List of locales,
-    //     style: "decimal" / "percent" / "currency",
+    //     style: "decimal" / "percent" / "currency" / "unit",
     //
     //     // fields present only if style === "currency":
     //     currency: a well-formed currency code (IsWellFormedCurrencyCode),
     //     currencyDisplay: "code" / "symbol" / "name",
+    //
+    //     // fields present only if style === "unit":
+    //     unit: a well-formed unit identifier (IsWellFormedUnitIdentifier),
+    //     unitDisplay: "short" / "narrow" / "long",
     //
     //     opt: // opt object computed in InitializeNumberFormat
     //       {
@@ -330,7 +374,8 @@ function InitializeNumberFormat(numberFormat, thisValue, locales, options) {
 
     // Compute formatting options.
     // Step 12.
-    var s = GetOption(options, "style", "string", ["decimal", "percent", "currency"], "decimal");
+    var s = GetOption(options, "style", "string", ["decimal", "percent", "currency", "unit"],
+                      "decimal");
     lazyNumberFormatData.style = s;
 
     // Steps 14-17.
@@ -352,6 +397,17 @@ function InitializeNumberFormat(numberFormat, thisValue, locales, options) {
     var cd = GetOption(options, "currencyDisplay", "string", ["code", "symbol", "name"], "symbol");
     if (s === "currency")
         lazyNumberFormatData.currencyDisplay = cd;
+
+    var u = GetOption(options, "unit", "string", undefined, undefined);
+    if (u !== undefined && !IsWellFormedUnitIdentifier(u))
+        ThrowRangeError(JSMSG_INVALID_UNIT_IDENTIFIER, u);
+    var ud = GetOption(options, "unitDisplay", "string", ["short", "narrow", "long"], "short");
+    if (s === "unit") {
+        if (u === undefined)
+            ThrowTypeError(JSMSG_UNDEFINED_UNIT);
+        lazyNumberFormatData.unit = u;
+        lazyNumberFormatData.unitDisplay = ud;
+    }
 
     // Steps 22-25.
     var mnfdDefault, mxfdDefault;
@@ -591,6 +647,14 @@ function Intl_NumberFormat_resolvedOptions() {
     if (hasOwn("currency", internals)) {
         _DefineDataProperty(result, "currency", internals.currency);
         _DefineDataProperty(result, "currencyDisplay", internals.currencyDisplay);
+    }
+
+    // unit and unitDisplay are only present for unit formatters.
+    assert(hasOwn("unit", internals) === (internals.style === "unit"),
+           "unit is present iff style is 'unit'");
+    if (hasOwn("unit", internals)) {
+        _DefineDataProperty(result, "unit", internals.unit);
+        _DefineDataProperty(result, "unitDisplay", internals.unitDisplay);
     }
 
     // Min/Max fraction digits are either both present or not present at all.
