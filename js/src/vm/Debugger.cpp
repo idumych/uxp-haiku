@@ -5056,6 +5056,7 @@ Debugger::endTraceLogger(JSContext* cx, unsigned argc, Value* vp)
     return true;
 }
 
+#endif // JS_TRACE_LOGGING
 bool
 Debugger::isCompilableUnit(JSContext* cx, unsigned argc, Value* vp)
 {
@@ -5110,6 +5111,7 @@ Debugger::isCompilableUnit(JSContext* cx, unsigned argc, Value* vp)
 }
 
 
+#ifdef JS_TRACE_LOGGING
 bool
 Debugger::drainTraceLoggerScriptCalls(JSContext* cx, unsigned argc, Value* vp)
 {

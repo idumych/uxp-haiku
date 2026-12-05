@@ -3840,7 +3840,9 @@ CodeGenerator::visitCallNative(LCallNative* call)
 
     markSafepointAt(safepointOffset, call);
 
+#ifdef JS_TRACE_LOGGING
     emitTracelogStartEvent(TraceLogger_Call);
+#endif
 
     // Construct and execute call.
     masm.setupUnalignedABICall(tempReg);
@@ -3856,7 +3858,9 @@ CodeGenerator::visitCallNative(LCallNative* call)
     ensureOsiSpace();
     masm.callWithABI(JS_FUNC_TO_DATA_PTR(void*, native));
 
+#ifdef JS_TRACE_LOGGING
     emitTracelogStopEvent(TraceLogger_Call);
+#endif
 
     // Test for failure.
     masm.branchIfFalseBool(ReturnReg, masm.failureLabel());

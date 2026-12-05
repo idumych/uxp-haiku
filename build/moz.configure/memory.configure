@@ -43,7 +43,7 @@ def mimalloc(value, jemalloc, target):
         if not value:
             return None
         if target.kernel not in ('Darwin', 'WINNT', 'Linux', 'kFreeBSD', 'FreeBSD',
-                                 'NetBSD', 'OpenBSD', 'DragonFly'):
+                                 'NetBSD', 'OpenBSD', 'DragonFly', 'Haiku'):
             die('--enable-mimalloc is not supported on %s', target.kernel)
         return True
 
