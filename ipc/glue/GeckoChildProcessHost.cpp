@@ -617,12 +617,20 @@ GeckoChildProcessHost::PerformAsyncLaunchInternal(std::vector<std::string>& aExt
     newEnvVars["LD_LIBRARY_PATH"] = new_ld_lib_path.get();
 
 # elif defined(OS_HAIKU)
-    // Haiku's runtime_loader searches LIBRARY_PATH.
+    // Haiku's runtime_loader searches LIBRARY_PATH. When it isn't set (a
+    // browser started over SSH or by launch_daemon), the loader uses its
+    // built-in list, which a LIBRARY_PATH of the GRE folder alone would
+    // replace: then the child can't find libnetwork.so and the other system
+    // libraries. So add that list.
     const char *library_path = PR_GetEnv("LIBRARY_PATH");
     nsCString new_lib_path(path.get());
+    new_lib_path.Append(':');
     if (library_path && *library_path) {
-      new_lib_path.Append(':');
       new_lib_path.Append(library_path);
+    } else {
+      new_lib_path.Append("%A/lib:/boot/home/config/non-packaged/lib:"
+                          "/boot/home/config/lib:/boot/system/non-packaged/lib:"
+                          "/boot/system/lib");
     }
     newEnvVars["LIBRARY_PATH"] = new_lib_path.get();
 
