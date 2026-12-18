@@ -18,6 +18,7 @@ Cu.import("resource://gre/modules/Preferences.jsm");
 Cu.import("resource://gre/modules/osfile.jsm");
 Cu.import("resource://gre/modules/Log.jsm");
 Cu.import("resource://gre/modules/Task.jsm");
+Cu.import("resource://gre/modules/FileUtils.jsm");
 Cu.import("resource://gre/modules/GMPUtils.jsm");
 
 XPCOMUtils.defineLazyModuleGetter(
@@ -48,9 +49,93 @@ const GMP_PLUGINS = [
     // localisation.
     licenseURL:      "chrome://mozapps/content/extensions/OpenH264-license.txt",
     homepageURL:     "http://www.openh264.org/",
-    optionsURL:      "chrome://mozapps/content/extensions/gmpPrefs.xul"
+    optionsURL:      "chrome://mozapps/content/extensions/gmpPrefs.xul",
+    // Haiku: the name of one built for the computer (findLocalGMP), which
+    // isn't "provided by Cisco Systems".
+    localName:       "OpenH264 Video Codec (built from source)",
   }];
 XPCOMUtils.defineConstant(this, "GMP_PLUGINS", GMP_PLUGINS);
+
+// Haiku: Cisco builds no OpenH264 for Haiku, so nothing is downloaded
+// (media.gmp-manager.updateEnabled is false). A media plugin built for this
+// computer can be installed in <add-ons>/GeckoMediaPlugins/<id>/<version>/,
+// e.g. ~/config/non-packaged/add-ons/GeckoMediaPlugins/gmp-gmpopenh264/2.7.0/
+// with libgmpopenh264.so and gmpopenh264.info. The first of these folders that
+// has a version wins (the user's own over the system's); within it, the highest
+// version. One installed in the profile, as on other systems, comes first.
+const HAIKU_GMP_ADDON_DIRS = [
+  "~/config/non-packaged/add-ons",
+  "~/config/add-ons",
+  "/boot/system/non-packaged/add-ons",
+  "/boot/system/add-ons",
+];
+
+function readGMPInfo(aInfoFile) {
+  let fields = {};
+  let stream = Cc["@mozilla.org/network/file-input-stream;1"]
+                 .createInstance(Ci.nsIFileInputStream);
+  stream.init(aInfoFile, -1, 0, 0);
+  try {
+    let lineStream = stream.QueryInterface(Ci.nsILineInputStream);
+    let line = {}, more;
+    do {
+      more = lineStream.readLine(line);
+      let colon = line.value.indexOf(":");
+      if (colon > 0) {
+        fields[line.value.substring(0, colon).trim().toLowerCase()] =
+          line.value.substring(colon + 1).trim();
+      }
+    } while (more);
+  } finally {
+    stream.close();
+  }
+  return fields;
+}
+
+// Returns {path, version, description} of a GMP installed on this computer
+// (Haiku only), or null.
+function findLocalGMP(aId) {
+  if (!AppConstants.MOZ_WIDGET_HAIKU) {
+    return null;
+  }
+  let name = aId.substring(4);  // "gmp-gmpopenh264" -> "gmpopenh264"
+  for (let base of HAIKU_GMP_ADDON_DIRS) {
+    if (base.startsWith("~/")) {
+      base = OS.Path.join(OS.Constants.Path.homeDir, base.substring(2));
+    }
+    let best = null;
+    try {
+      let dir = new FileUtils.File(OS.Path.join(base, "GeckoMediaPlugins", aId));
+      if (!dir.exists() || !dir.isDirectory()) {
+        continue;
+      }
+      let entries = dir.directoryEntries;
+      while (entries.hasMoreElements()) {
+        let versionDir = entries.getNext().QueryInterface(Ci.nsIFile);
+        let info = versionDir.clone();
+        info.append(name + ".info");
+        let lib = versionDir.clone();
+        lib.append("lib" + name + ".so");
+        if (!info.exists() || !lib.exists()) {
+          continue;
+        }
+        let fields = readGMPInfo(info);
+        let version = fields.version || versionDir.leafName;
+        if (!best || Services.vc.compare(version, best.version) > 0) {
+          best = { path: versionDir.path, version: version,
+                   description: fields.description || null };
+        }
+      }
+    } catch (e) {
+      Log.repository.getLogger("Toolkit.GMP").warn(
+        "findLocalGMP(" + aId + ") - can't read " + base, e);
+    }
+    if (best) {
+      return best;
+    }
+  }
+  return null;
+}
 
 XPCOMUtils.defineLazyGetter(this, "pluginsBundle",
   () => Services.strings.createBundle("chrome://global/locale/plugins.properties"));
@@ -90,6 +175,8 @@ function configureLogging() {
  */
 function GMPWrapper(aPluginInfo) {
   this._plugin = aPluginInfo;
+  // A GMP installed on this computer rather than in the profile (Haiku).
+  this._localGMP = findLocalGMP(aPluginInfo.id);
   this._log =
     Log.repository.getLoggerWithMessagePrefix("Toolkit.GMP",
                                               "GMPWrapper(" +
@@ -114,26 +201,76 @@ GMPWrapper.prototype = {
   set gmpPath(aPath) { this._gmpPath = aPath; },
   get gmpPath() {
     if (!this._gmpPath && this.isInstalled) {
-      this._gmpPath = OS.Path.join(OS.Constants.Path.profileDir,
-                                   this._plugin.id,
-                                   GMPPrefs.get(GMPPrefs.KEY_PLUGIN_VERSION,
-                                                null, this._plugin.id));
+      this._gmpPath = this._installedPath();
     }
     return this._gmpPath;
+  },
+
+  get _profileVersion() {
+    return GMPPrefs.get(GMPPrefs.KEY_PLUGIN_VERSION, null, this._plugin.id);
+  },
+
+  _installedPath: function() {
+    let version = this._profileVersion;
+    if (version) {
+      return OS.Path.join(OS.Constants.Path.profileDir, this._plugin.id,
+                          version);
+    }
+    return this._localGMP ? this._localGMP.path : null;
+  },
+
+  // Never delete a GMP that wasn't installed into the profile.
+  _isLocalPath: function(aPath) {
+    return !!this._localGMP && aPath == this._localGMP.path;
+  },
+
+  _removeDirectory: function(aPath, aDefer) {
+    if (this._isLocalPath(aPath)) {
+      gmpService.removePluginDirectory(aPath);
+    } else {
+      gmpService.removeAndDeletePluginDirectory(aPath, aDefer);
+    }
   },
 
   get id() { return this._plugin.id; },
   get type() { return "plugin"; },
   get isGMPlugin() { return true; },
-  get name() { return this._plugin.name; },
+  get name() {
+    if (!this._profileVersion && this._localGMP && this._plugin.localName) {
+      return this._plugin.localName;
+    }
+    return this._plugin.name;
+  },
   get creator() { return null; },
   get homepageURL() { return this._plugin.homepageURL; },
 
-  get description() { return this._plugin.description; },
-  get fullDescription() { return this._plugin.fullDescription; },
+  get description() {
+    if (!this._profileVersion && this._localGMP &&
+        this._localGMP.description) {
+      return this._localGMP.description;
+    }
+    return this._plugin.description;
+  },
+  get fullDescription() {
+    // OpenH264-license.txt is about Cisco's own binary; a GMP built for this
+    // computer links to the licence it was installed with, if any.
+    if (!this._profileVersion && this._localGMP) {
+      let license = new FileUtils.File(this._localGMP.path);
+      license.append("LICENSE");
+      if (!license.exists()) {
+        return null;
+      }
+      return GMPProvider.generateFullDescription(
+        Services.io.newFileURI(license).spec,
+        pluginsBundle.GetStringFromName(GMP_LICENSE_INFO));
+    }
+    return this._plugin.fullDescription;
+  },
 
-  get version() { return GMPPrefs.get(GMPPrefs.KEY_PLUGIN_VERSION, null,
-                                      this._plugin.id); },
+  get version() {
+    return this._profileVersion ||
+           (this._localGMP ? this._localGMP.version : null);
+  },
 
   get isActive() { return !this.userDisabled; },
 
@@ -162,6 +299,9 @@ GMPWrapper.prototype = {
   },
 
   get updateDate() {
+    if (!this._profileVersion) {
+      return null;
+    }
     let time = Number(GMPPrefs.get(GMPPrefs.KEY_PLUGIN_LAST_UPDATE, null,
                                    this._plugin.id));
     if (time !== NaN && this.isInstalled) {
@@ -281,10 +421,7 @@ GMPWrapper.prototype = {
   },
   get pluginFullpath() {
     if (this.isInstalled) {
-      let path = OS.Path.join(OS.Constants.Path.profileDir,
-                              this._plugin.id,
-                              this.version);
-      return [path];
+      return [this._installedPath()];
     }
     return [];
   },
@@ -375,7 +512,7 @@ GMPWrapper.prototype = {
     if (this._gmpPath) {
       this._log.info("onPrefVersionChanged() - unregistering gmp directory " +
                      this._gmpPath);
-      gmpService.removeAndDeletePluginDirectory(this._gmpPath, true /* can defer */);
+      this._removeDirectory(this._gmpPath, true /* can defer */);
     }
     AddonManagerPrivate.callAddonListeners("onUninstalled", this);
 
@@ -384,10 +521,7 @@ GMPWrapper.prototype = {
     AddonManagerPrivate.callAddonListeners("onInstalling", this, false);
     this._gmpPath = null;
     if (this.isInstalled) {
-      this._gmpPath = OS.Path.join(OS.Constants.Path.profileDir,
-                                   this._plugin.id,
-                                   GMPPrefs.get(GMPPrefs.KEY_PLUGIN_VERSION,
-                                                null, this._plugin.id));
+      this._gmpPath = this._installedPath();
     }
     if (this._gmpPath && this.isActive) {
       this._log.info("onPrefVersionChanged() - registering gmp directory " +
@@ -402,7 +536,7 @@ GMPWrapper.prototype = {
     if (this.gmpPath) {
       this._log.info("uninstallPlugin() - unregistering gmp directory " +
                      this.gmpPath);
-      gmpService.removeAndDeletePluginDirectory(this.gmpPath);
+      this._removeDirectory(this.gmpPath);
     }
     GMPPrefs.reset(GMPPrefs.KEY_PLUGIN_VERSION, this.id);
     AddonManagerPrivate.callAddonListeners("onUninstalled", this);
@@ -485,7 +619,7 @@ var GMPProvider = {
     }
 
     let plugin = this._plugins.get(aId);
-    if (plugin && !GMPUtils.isPluginHidden(plugin)) {
+    if (plugin && !this._isHidden(plugin)) {
       aCallback(plugin.wrapper);
     } else {
       aCallback(null);
@@ -504,7 +638,7 @@ var GMPProvider = {
     //                if (!GMPUtils.isPluginHidden(p))];
     let results = [];
     for (let [id, p] of this._plugins) {
-      if (!GMPUtils.isPluginHidden(p)) {
+      if (!this._isHidden(p)) {
         results.push(p.wrapper);
       }
     }
@@ -514,6 +648,14 @@ var GMPProvider = {
 
   get isEnabled() {
     return GMPPrefs.get(GMPPrefs.KEY_PROVIDER_ENABLED, false);
+  },
+
+  _isHidden: function(aPlugin) {
+    // Haiku: nothing can be downloaded, so only list what is installed.
+    if (AppConstants.MOZ_WIDGET_HAIKU && !aPlugin.wrapper.isInstalled) {
+      return true;
+    }
+    return GMPUtils.isPluginHidden(aPlugin);
   },
 
   generateFullDescription: function(aLicenseURL, aLicenseInfo) {
@@ -532,6 +674,7 @@ var GMPProvider = {
         description: pluginsBundle.GetStringFromName(aPlugin.description),
         homepageURL: aPlugin.homepageURL,
         optionsURL: aPlugin.optionsURL,
+        localName: aPlugin.localName,
         wrapper: null,
         isEME: aPlugin.isEME,
       };
