@@ -13,6 +13,7 @@ this.EXPORTED_SYMBOLS = [];
 Cu.import("resource://gre/modules/XPCOMUtils.jsm");
 Cu.import("resource://gre/modules/AddonManager.jsm");
 Cu.import("resource://gre/modules/Services.jsm");
+Cu.import("resource://gre/modules/AppConstants.jsm");
 Cu.import("resource://gre/modules/Preferences.jsm");
 Cu.import("resource://gre/modules/osfile.jsm");
 Cu.import("resource://gre/modules/Log.jsm");
@@ -558,5 +559,9 @@ AddonManagerPrivate.registerProvider(GMPProvider, [
   new AddonManagerPrivate.AddonType("plugin", URI_EXTENSION_STRINGS,
                                     STRING_TYPE_NAME,
                                     AddonManager.VIEW_TYPE_LIST, 6000,
-                                    AddonManager.TYPE_SUPPORTS_ASK_TO_ACTIVATE)
+                                    AddonManager.TYPE_SUPPORTS_ASK_TO_ACTIVATE |
+                                    // Haiku has no plugins of either kind: hide the
+                                    // category while it's empty.
+                                    (AppConstants.MOZ_WIDGET_HAIKU ?
+                                     AddonManager.TYPE_UI_HIDE_EMPTY : 0))
 ]);
