@@ -702,9 +702,5 @@ AddonManagerPrivate.registerProvider(GMPProvider, [
   new AddonManagerPrivate.AddonType("plugin", URI_EXTENSION_STRINGS,
                                     STRING_TYPE_NAME,
                                     AddonManager.VIEW_TYPE_LIST, 6000,
-                                    AddonManager.TYPE_SUPPORTS_ASK_TO_ACTIVATE |
-                                    // Haiku has no plugins of either kind: hide the
-                                    // category while it's empty.
-                                    (AppConstants.MOZ_WIDGET_HAIKU ?
-                                     AddonManager.TYPE_UI_HIDE_EMPTY : 0))
+                                    AddonManager.TYPE_SUPPORTS_ASK_TO_ACTIVATE)
 ]);

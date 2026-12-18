@@ -57,6 +57,36 @@
 #elif XP_UNIX
 #define NS_SYSTEM_PLUGINS_DIR       "SysPlugins"
 #endif
+#ifdef XP_HAIKU
+// Haiku: add-ons/mozilla/plugins in the user's and the system's add-ons
+// folders, packaged and non-packaged (SysPlugins is the system's packaged one),
+// like /usr/lib/mozilla/plugins elsewhere: a plugin's package installs there.
+#define NS_HAIKU_USER_NONPACKAGED_PLUGINS_DIR   "HaikuUserNonpackagedPlugins"
+#define NS_HAIKU_USER_PLUGINS_DIR               "HaikuUserPlugins"
+#define NS_HAIKU_SYSTEM_NONPACKAGED_PLUGINS_DIR "HaikuSystemNonpackagedPlugins"
+#define HAIKU_PLUGINS_SUBDIR NS_LITERAL_CSTRING("mozilla/plugins")
+
+static nsresult
+GetHaikuPluginsDir(directory_which aWhich, nsIFile** aFile)
+{
+  char path[MAXPATHLEN];
+  if (find_directory(aWhich, -1, false, path, sizeof(path)) != B_OK) {
+    return NS_ERROR_FAILURE;
+  }
+  nsCOMPtr<nsIFile> dir;
+  nsresult rv = NS_NewNativeLocalFile(nsDependentCString(path), true,
+                                      getter_AddRefs(dir));
+  if (NS_FAILED(rv)) {
+    return rv;
+  }
+  rv = dir->AppendRelativeNativePath(HAIKU_PLUGINS_SUBDIR);
+  if (NS_FAILED(rv)) {
+    return rv;
+  }
+  dir.forget(aFile);
+  return NS_OK;
+}
+#endif
 
 #define DEFAULTS_DIR_NAME           NS_LITERAL_CSTRING("defaults")
 #define DEFAULTS_PREF_DIR_NAME      NS_LITERAL_CSTRING("pref")
@@ -185,7 +215,19 @@ nsAppFileLocationProvider::GetFile(const char* aProp, bool* aPersistent,
     rv = NS_ERROR_FAILURE;
 #endif
   }
-#ifdef XP_UNIX
+#ifdef XP_HAIKU
+  else if (nsCRT::strcmp(aProp, NS_HAIKU_USER_NONPACKAGED_PLUGINS_DIR) == 0) {
+    rv = GetHaikuPluginsDir(B_USER_NONPACKAGED_ADDONS_DIRECTORY,
+                            getter_AddRefs(localFile));
+  } else if (nsCRT::strcmp(aProp, NS_HAIKU_USER_PLUGINS_DIR) == 0) {
+    rv = GetHaikuPluginsDir(B_USER_ADDONS_DIRECTORY, getter_AddRefs(localFile));
+  } else if (nsCRT::strcmp(aProp, NS_HAIKU_SYSTEM_NONPACKAGED_PLUGINS_DIR) == 0) {
+    rv = GetHaikuPluginsDir(B_SYSTEM_NONPACKAGED_ADDONS_DIRECTORY,
+                            getter_AddRefs(localFile));
+  } else if (nsCRT::strcmp(aProp, NS_SYSTEM_PLUGINS_DIR) == 0) {
+    rv = GetHaikuPluginsDir(B_SYSTEM_ADDONS_DIRECTORY, getter_AddRefs(localFile));
+  }
+#elif defined(XP_UNIX)
   else if (nsCRT::strcmp(aProp, NS_SYSTEM_PLUGINS_DIR) == 0) {
 #ifdef ENABLE_SYSTEM_EXTENSION_DIRS
     static const char* const sysLPlgDir =
@@ -572,7 +614,16 @@ nsAppFileLocationProvider::GetFiles(const char* aProp,
     };
     *aResult = new nsAppDirectoryEnumerator(this, keys);
 #else
-#ifdef XP_UNIX
+#if defined(XP_HAIKU)
+    // MOZ_PLUGIN_PATH, ~/config/settings/Mozilla/plugins, the browser's own
+    // plugins folder, then add-ons/mozilla/plugins from the user's to the
+    // system's (as find_directory orders them).
+    static const char* keys[] = { nullptr, NS_USER_PLUGINS_DIR, NS_APP_PLUGINS_DIR,
+                                  NS_HAIKU_USER_NONPACKAGED_PLUGINS_DIR,
+                                  NS_HAIKU_USER_PLUGINS_DIR,
+                                  NS_HAIKU_SYSTEM_NONPACKAGED_PLUGINS_DIR,
+                                  NS_SYSTEM_PLUGINS_DIR, nullptr };
+#elif defined(XP_UNIX)
     static const char* keys[] = { nullptr, NS_USER_PLUGINS_DIR, NS_APP_PLUGINS_DIR, NS_SYSTEM_PLUGINS_DIR, nullptr };
 #else
     static const char* keys[] = { nullptr, NS_USER_PLUGINS_DIR, NS_APP_PLUGINS_DIR, nullptr };

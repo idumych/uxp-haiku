@@ -29,6 +29,10 @@ elif toolkit == 'windows':
     UNIFIED_SOURCES += [
         'nptest_windows.cpp',
     ]
+elif toolkit == 'haiku':
+    UNIFIED_SOURCES += [
+        'nptest_haiku.cpp',
+    ]
     OS_LIBS += [
         'msimg32',
         'imm32'

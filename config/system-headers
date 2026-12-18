@@ -1061,6 +1061,7 @@ IconUtils.h
 interface/Bitmap.h
 interface/ControlLook.h
 interface/Font.h
+interface/GraphicsDefs.h
 interface/Input.h
 interface/InterfaceDefs.h
 interface/Menu.h

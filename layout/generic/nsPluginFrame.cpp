@@ -1617,6 +1617,9 @@ nsPluginFrame::WantsToHandleWheelEventAsDefaultAction() const
   // On Windows, only when the plugin is windowless, we need to send wheel
   // events as default action.
   return window->type == NPWindowTypeDrawable;
+#elif defined(XP_HAIKU)
+  // Haiku plugins are windowless; they get wheel events as a default action.
+  return !!mInstanceOwner;
 #else
   return false;
 #endif

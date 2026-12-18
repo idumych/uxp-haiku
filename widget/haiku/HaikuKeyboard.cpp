@@ -611,6 +611,8 @@ void HaikuKeyboard::DispatchKeyEvent(nsWindow* aWindow, bool aIsDown,
         event.mKeyNameIndex = keyNameIndex;
         event.mCodeNameIndex = codeNameIndex;
         event.mModifiers = geckoModifiers;
+        // The raw key code, for NPAPI plugins (NPEvent's "key").
+        event.mPluginEvent.Copy(static_cast<int32_t>(aKey));
         event.mIsRepeat = aIsDown && aIsRepeat;
         if (keyNameIndex == KEY_NAME_INDEX_USE_STRING) {
           event.mKeyValue = keyString;

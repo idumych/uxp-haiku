@@ -495,6 +495,9 @@ typedef enum {
 typedef enum {
   NPNVGtk12 = 1,
   NPNVGtk2
+#if defined(XP_HAIKU)
+  , NPNVHaiku = 0x48414b55 /* 'HAKU': windowless plugins, Haiku events below */
+#endif
 } NPNToolkitType;
 
 /*
@@ -577,6 +580,64 @@ typedef struct _NPEvent
 } NPEvent;
 #elif defined(XP_UNIX) && defined(MOZ_X11)
 typedef XEvent NPEvent;
+#elif defined(XP_HAIKU)
+/*
+ * Haiku: plugins are windowless (NPPVpluginWindowBool is ignored and
+ * NPWindow.window is NULL). The browser draws through the plugin's
+ * NPP_HandleEvent with NPHaikuDrawEvent, which hands it a pixel buffer;
+ * mouse, keyboard and focus events arrive the same way. Coordinates are in
+ * pixels relative to the plugin's top-left corner. Key codes, modifiers,
+ * buttons and colour spaces are the Interface Kit's (B_SHIFT_KEY,
+ * B_PRIMARY_MOUSE_BUTTON, B_RGBA32, ...), so a plugin can use them directly.
+ */
+typedef enum {
+  NPHaikuDrawEvent = 1,
+  NPHaikuMouseDownEvent,
+  NPHaikuMouseUpEvent,
+  NPHaikuMouseMovedEvent,
+  NPHaikuMouseEnteredEvent,
+  NPHaikuMouseExitedEvent,
+  NPHaikuMouseWheelEvent,
+  NPHaikuKeyDownEvent,
+  NPHaikuKeyUpEvent,
+  NPHaikuFocusInEvent,
+  NPHaikuFocusOutEvent
+} NPHaikuEventType;
+
+/* The pixels an NPHaikuDrawEvent draws into: top-left at bits, rows of
+ * bytesPerRow bytes. colorSpace is B_RGB32 (opaque: leave alpha alone) or
+ * B_RGBA32 (transparent plugins; premultiplied alpha). Only valid during the
+ * NPP_HandleEvent call. */
+typedef struct _NPHaikuDrawable
+{
+  void*    bits;
+  int32_t  bytesPerRow;
+  int32_t  width;
+  int32_t  height;
+  uint32_t colorSpace;
+} NPHaikuDrawable;
+
+typedef struct _NPEvent
+{
+  int32_t  type;         /* NPHaikuEventType */
+  /* NPHaikuDrawEvent */
+  NPHaikuDrawable* drawable;
+  NPRect   updateRect;   /* draw only this rectangle (right/bottom exclusive) */
+  /* mouse events */
+  int32_t  x, y;         /* pointer position */
+  uint32_t buttons;      /* buttons down: B_PRIMARY_MOUSE_BUTTON, ... */
+  uint32_t button;       /* NPHaikuMouseDown/UpEvent: the button that changed */
+  int32_t  clicks;       /* NPHaikuMouseDownEvent: 2 for a double click */
+  float    wheelDeltaX;  /* NPHaikuMouseWheelEvent, as in B_MOUSE_WHEEL_CHANGED */
+  float    wheelDeltaY;
+  /* mouse and keyboard events */
+  uint32_t modifiers;    /* B_SHIFT_KEY, B_COMMAND_KEY, B_CONTROL_KEY, ... */
+  /* keyboard events */
+  int32_t  key;          /* raw key code, as in B_KEY_DOWN's "key", or 0 */
+  char     bytes[8];     /* the character as UTF-8 (NUL-terminated), as in
+                            B_KEY_DOWN's "bytes"; B_LEFT_ARROW etc. for
+                            function keys; empty if there's none */
+} NPEvent;
 #else
 typedef void*  NPEvent;
 #endif
