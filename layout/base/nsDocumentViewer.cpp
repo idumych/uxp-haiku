@@ -4306,6 +4306,15 @@ nsDocumentViewer::ShouldAttachToTopLevel()
     return true;
   }
 #endif
+#ifdef MOZ_WIDGET_HAIKU
+  // Haiku's child widgets have no native window and are never painted, so a
+  // chrome window opened as a popup (popup=yes, e.g. the WebRTC sharing
+  // indicator) has to draw through its top-level widget as well.
+  if (mParentWidget->WindowType() == eWindowType_popup &&
+      containerItem->ItemType() == nsIDocShellTreeItem::typeChrome) {
+    return true;
+  }
+#endif
 
   return false;
 }
