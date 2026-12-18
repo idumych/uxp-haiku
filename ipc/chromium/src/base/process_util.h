@@ -56,7 +56,8 @@ enum ProcessArchitecture {
   PROCESS_ARCH_PPC = 0x4,
   PROCESS_ARCH_ARM = 0x8,
   PROCESS_ARCH_MIPS = 0x10,
-  PROCESS_ARCH_ARM64 = 0x20
+  PROCESS_ARCH_ARM64 = 0x20,
+  PROCESS_ARCH_LOONGARCH64 = 0x40
 };
 
 inline ProcessArchitecture GetCurrentProcessArchitecture()
@@ -74,6 +75,8 @@ inline ProcessArchitecture GetCurrentProcessArchitecture()
   currentArchitecture = base::PROCESS_ARCH_MIPS;
 #elif defined(ARCH_CPU_ARM64)
   currentArchitecture = base::PROCESS_ARCH_ARM64;
+#elif defined(ARCH_CPU_LOONGARCH64)
+  currentArchitecture = base::PROCESS_ARCH_LOONGARCH64;
 #endif
   return currentArchitecture;
 }
