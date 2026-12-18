@@ -635,15 +635,20 @@ nsWindow::GetNativeTextEventDispatcherListener() {
 }
 
 nsIMEUpdatePreference nsWindow::GetIMEUpdatePreference() {
-  // The input method asks for the caret position (B_INPUT_METHOD_LOCATION_
-  // REQUEST), so keep it up to date.
-  return nsIMEUpdatePreference(nsIMEUpdatePreference::NOTIFY_POSITION_CHANGE);
+  // Positions are queried when the input method asks for them
+  // (B_INPUT_METHOD_LOCATION_REQUEST); no change notifications are needed.
+  return nsIMEUpdatePreference();
 }
 
 void nsWindow::OnHaikuInputMethodEvent(BMessage* aMessage) {
-  if (mTextListener) {
-    mTextListener->ProcessInputMethodEvent(aMessage);
-  }
+  // Handled on the main thread, in order with key events.
+  BMessage message(*aMessage);
+  RunOnMain([message](nsWindow* self) {
+    if (self->mTextListener) {
+      RefPtr<HaikuTextInputListener> listener = self->mTextListener;
+      listener->HandleInputMethodEvent(message);
+    }
+  });
 }
 
 void nsWindow::SetSizeConstraints(const SizeConstraints& aConstraints) {
@@ -746,6 +751,11 @@ void nsWindow::OnHaikuWindowActivated(bool aActive) {
   RunOnMain([aActive](nsWindow* self) {
     if (self->mOnDestroyCalled || !self->mWidgetListener) {
       return;
+    }
+    if (!aActive && self->mTextListener) {
+      // The input method's next text goes to another window: finish ours.
+      RefPtr<HaikuTextInputListener> listener = self->mTextListener;
+      listener->OnWindowDeactivated();
     }
     if (!aActive && !self->mIsPopup && gRollupListener) {
       gRollupListener->Rollup(UINT32_MAX, true, nullptr, nullptr);

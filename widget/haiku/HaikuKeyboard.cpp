@@ -5,7 +5,11 @@
 #include "HaikuKeyboard.h"
 #include "nsWindow.h"
 
+#include <algorithm>
 #include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <utility>
 #include <interface/InterfaceDefs.h>
 
 #include "mozilla/BasicEvents.h"
@@ -18,178 +22,330 @@
 
 namespace mozilla::widget {
 
+// UXP_HAIKU_IME_LOG=1 logs the input method protocol to stderr (MOZ_LOG is
+// compiled out of release builds).
+static bool IMELogEnabled() {
+  static const bool sEnabled = getenv("UXP_HAIKU_IME_LOG") != nullptr;
+  return sEnabled;
+}
+#define IME_LOG(...)                                  \
+  do {                                                \
+    if (IMELogEnabled()) {                            \
+      fprintf(stderr, "HaikuIME: " __VA_ARGS__);      \
+      fputc('\n', stderr);                            \
+    }                                                 \
+  } while (0)
+
 NS_IMPL_ISUPPORTS(HaikuTextInputListener, TextEventDispatcherListener,
                   nsISupportsWeakReference)
 
 HaikuTextInputListener::HaikuTextInputListener(nsWindow* aWindow)
-    : mWindow(aWindow),
-      mLock("HaikuTextInputListener::mLock"),
-      mCaretScreenPos(100, 100),
-      mCaretHeight(20.0f) {}
+    : mWindow(aWindow), mInTransaction(false) {}
 
-void HaikuTextInputListener::Detach() { mWindow = nullptr; }
+void HaikuTextInputListener::Detach() {
+  if (mInTransaction && mReplyTo.IsValid()) {
+    BMessage msg(B_INPUT_METHOD_EVENT);
+    msg.AddInt32("be:opcode", B_INPUT_METHOD_STOPPED);
+    mReplyTo.SendMessage(&msg);
+  }
+  mInTransaction = false;
+  mReplyTo = BMessenger();
+  mWindow = nullptr;
+}
 
-void HaikuTextInputListener::UpdateCaretPosition() {
-  if (!mWindow) {
-    return;
+already_AddRefed<TextEventDispatcher> HaikuTextInputListener::GetDispatcher() {
+  if (!mWindow || mWindow->Destroyed()) {
+    return nullptr;
   }
-  WidgetQueryContentEvent queryCaret(true, eQueryCaretRect, mWindow);
-  WidgetQueryContentEvent::Options options;
-  options.mRelativeToInsertionPoint = true;
-  queryCaret.InitForQueryCaretRect(0, options);
-  nsEventStatus status;
-  mWindow->DispatchEvent(&queryCaret, status);
-  if (!queryCaret.mSucceeded) {
-    return;
+  RefPtr<TextEventDispatcher> dispatcher = mWindow->GetTextEventDispatcher();
+  if (!dispatcher || NS_FAILED(dispatcher->BeginNativeInputTransaction())) {
+    return nullptr;
   }
-  LayoutDeviceIntRect r = queryCaret.mReply.mRect;
-  LayoutDeviceIntPoint origin = mWindow->WidgetToScreenOffset();
-  MutexAutoLock lock(mLock);
-  mCaretScreenPos = BPoint(r.x + origin.x, r.y + origin.y);
-  mCaretHeight = r.height > 0 ? float(r.height) : 20.0f;
+  return dispatcher.forget();
 }
 
 NS_IMETHODIMP
 HaikuTextInputListener::NotifyIME(TextEventDispatcher* aTextEventDispatcher,
                                   const IMENotification& aNotification) {
   switch (aNotification.mMessage) {
-    case NOTIFY_IME_OF_POSITION_CHANGE:
-    case NOTIFY_IME_OF_SELECTION_CHANGE:
-    case NOTIFY_IME_OF_FOCUS:
-      UpdateCaretPosition();
-      break;
-    case NOTIFY_IME_OF_BLUR:
     case REQUEST_TO_COMMIT_COMPOSITION:
     case REQUEST_TO_CANCEL_COMPOSITION: {
-      // Tell the input method to stop; it then sends B_INPUT_METHOD_STOPPED.
-      MutexAutoLock lock(mLock);
-      if (mReplyTo.IsValid()) {
-        BMessage msg(B_INPUT_METHOD_EVENT);
-        msg.AddInt32("be:opcode", B_INPUT_METHOD_STOPPED);
-        mReplyTo.SendMessage(&msg);
+      // Gecko ends the composition (a click in the editor, a focus change,
+      // script): do it now, so the editor and the input method agree.
+      IME_LOG("NotifyIME(%s), composing=%d",
+              ToChar(aNotification.mMessage),
+              aTextEventDispatcher->IsComposing());
+      RefPtr<TextEventDispatcher> dispatcher(aTextEventDispatcher);
+      if (dispatcher->IsComposing() &&
+          NS_FAILED(dispatcher->BeginNativeInputTransaction())) {
+        return NS_ERROR_FAILURE;
       }
-      break;
+      EndComposition(dispatcher, aNotification.mMessage ==
+                                     REQUEST_TO_CANCEL_COMPOSITION);
+      return NS_OK;
     }
+    default:
+      return NS_OK;
+  }
+}
+
+void HaikuTextInputListener::OnWindowDeactivated() {
+  if (!mInTransaction) {
+    return;
+  }
+  IME_LOG("OnWindowDeactivated");
+  RefPtr<TextEventDispatcher> dispatcher = GetDispatcher();
+  EndComposition(dispatcher, false);
+}
+
+void HaikuTextInputListener::EndComposition(TextEventDispatcher* aDispatcher,
+                                            bool aCancel) {
+  BMessenger inputMethod = mInTransaction ? mReplyTo : BMessenger();
+  mReplyTo = BMessenger();
+  mInTransaction = false;
+  mCompositionString.Truncate();
+
+  if (aDispatcher && aDispatcher->IsComposing()) {
+    nsEventStatus status = nsEventStatus_eIgnore;
+    if (aCancel) {
+      aDispatcher->CommitComposition(status, &EmptyString());
+    } else {
+      aDispatcher->CommitComposition(status);
+    }
+  }
+
+  // The input method then drops its text (some confirm it first: see
+  // mInTransaction).
+  if (inputMethod.IsValid()) {
+    BMessage msg(B_INPUT_METHOD_EVENT);
+    msg.AddInt32("be:opcode", B_INPUT_METHOD_STOPPED);
+    inputMethod.SendMessage(&msg);
+  }
+}
+
+void HaikuTextInputListener::HandleInputMethodEvent(const BMessage& aMessage) {
+  int32 opcode = -1;
+  if (aMessage.FindInt32("be:opcode", &opcode) != B_OK) {
+    return;
+  }
+  switch (opcode) {
+    case B_INPUT_METHOD_STARTED:
+      OnStarted(aMessage);
+      break;
+    case B_INPUT_METHOD_CHANGED:
+      OnChanged(aMessage);
+      break;
+    case B_INPUT_METHOD_LOCATION_REQUEST:
+      OnLocationRequest();
+      break;
+    case B_INPUT_METHOD_STOPPED:
+      OnStopped();
+      break;
     default:
       break;
   }
-  return NS_OK;
 }
 
-void HaikuTextInputListener::ProcessInputMethodEvent(BMessage* aMessage) {
-  int32 opcode = -1;
-  if (aMessage->FindInt32("be:opcode", &opcode) != B_OK) {
+void HaikuTextInputListener::OnStarted(const BMessage& aMessage) {
+  IME_LOG("STARTED, in transaction=%d", mInTransaction);
+  RefPtr<TextEventDispatcher> dispatcher = GetDispatcher();
+  if (dispatcher && dispatcher->IsComposing()) {
+    // A new transaction without a B_INPUT_METHOD_STOPPED for the last one.
+    nsEventStatus status = nsEventStatus_eIgnore;
+    dispatcher->CommitComposition(status);
+  }
+  mCompositionString.Truncate();
+  BMessenger replyTo;
+  aMessage.FindMessenger("be:reply_to", &replyTo);
+  mReplyTo = replyTo;
+  mInTransaction = true;
+}
+
+void HaikuTextInputListener::OnStopped() {
+  IME_LOG("STOPPED, in transaction=%d", mInTransaction);
+  if (!mInTransaction) {
+    return;
+  }
+  mInTransaction = false;
+  mReplyTo = BMessenger();
+  mCompositionString.Truncate();
+  // Like BTextView, keep text that wasn't confirmed explicitly.
+  RefPtr<TextEventDispatcher> dispatcher = GetDispatcher();
+  if (dispatcher && dispatcher->IsComposing()) {
+    nsEventStatus status = nsEventStatus_eIgnore;
+    dispatcher->CommitComposition(status);
+  }
+}
+
+// Haiku's offsets are bytes in the UTF-8 "be:string"; Gecko's are UTF-16
+// code units.
+static uint32_t UTF16Offset(const nsACString& aUTF8, int32_t aByteOffset) {
+  uint32_t end = std::min<uint32_t>(std::max<int32_t>(aByteOffset, 0),
+                                    aUTF8.Length());
+  uint32_t units = 0;
+  for (uint32_t i = 0; i < end; ++i) {
+    uint8_t c = static_cast<uint8_t>(aUTF8[i]);
+    if ((c & 0xC0) != 0x80) {
+      units += c >= 0xF0 ? 2 : 1;
+    }
+  }
+  return units;
+}
+
+void HaikuTextInputListener::OnChanged(const BMessage& aMessage) {
+  const char* str = nullptr;
+  bool confirmed = false;
+  aMessage.FindString("be:string", &str);
+  aMessage.FindBool("be:confirmed", &confirmed);
+  nsDependentCString utf8(str ? str : "");
+  NS_ConvertUTF8toUTF16 text(utf8);
+  IME_LOG("CHANGED \"%s\" confirmed=%d in transaction=%d", utf8.get(),
+          confirmed, mInTransaction);
+  if (!mInTransaction) {
     return;
   }
 
-  RefPtr<HaikuTextInputListener> self(this);
-  switch (opcode) {
-    case B_INPUT_METHOD_STARTED: {
-      BMessenger replyTo;
-      if (aMessage->FindMessenger("be:reply_to", &replyTo) == B_OK) {
-        MutexAutoLock lock(mLock);
-        mReplyTo = replyTo;
-      }
-      break;
-    }
-
-    case B_INPUT_METHOD_LOCATION_REQUEST: {
-      BMessage reply(B_INPUT_METHOD_EVENT);
-      reply.AddInt32("be:opcode", B_INPUT_METHOD_LOCATION_REQUEST);
-      MutexAutoLock lock(mLock);
-      // One location per character of the current string; we only know the
-      // caret, so repeat it.
-      for (int32 i = 0; i < 64; ++i) {
-        reply.AddPoint("be:location_reply", mCaretScreenPos);
-        reply.AddFloat("be:height_reply", mCaretHeight);
-      }
-      if (mReplyTo.IsValid()) {
-        mReplyTo.SendMessage(&reply);
-      }
-      break;
-    }
-
-    case B_INPUT_METHOD_CHANGED: {
-      const char* str = nullptr;
-      bool confirmed = false;
-      int32 selStart = -1, selEnd = -1;
-      aMessage->FindString("be:string", &str);
-      aMessage->FindBool("be:confirmed", &confirmed);
-      aMessage->FindInt32("be:selection", 0, &selStart);
-      aMessage->FindInt32("be:selection", 1, &selEnd);
-      nsCString text(str ? str : "");
-      NS_DispatchToMainThread(NS_NewRunnableFunction(
-          [self, text, confirmed, selStart, selEnd]() {
-            nsWindow* window = self->mWindow;
-            if (!window || window->Destroyed()) {
-              return;
-            }
-            RefPtr<TextEventDispatcher> dispatcher =
-                window->GetTextEventDispatcher();
-            if (!dispatcher ||
-                NS_FAILED(dispatcher->BeginNativeInputTransaction())) {
-              return;
-            }
-            nsEventStatus status = nsEventStatus_eIgnore;
-            NS_ConvertUTF8toUTF16 u16(text);
-            if (confirmed) {
-              if (!dispatcher->IsComposing()) {
-                if (u16.IsEmpty()) {
-                  return;
-                }
-                dispatcher->StartComposition(status);
-              }
-              dispatcher->CommitComposition(status, &u16);
-              return;
-            }
-            if (u16.IsEmpty()) {
-              if (dispatcher->IsComposing()) {
-                nsAutoString empty;
-                dispatcher->CommitComposition(status, &empty);
-              }
-              return;
-            }
-            if (!dispatcher->IsComposing()) {
-              dispatcher->StartComposition(status);
-            }
-            dispatcher->SetPendingCompositionString(u16);
-            dispatcher->AppendClauseToPendingComposition(
-                u16.Length(), TextRangeType::eRawClause);
-            if (selStart >= 0 && selStart <= selEnd) {
-              // be:selection is in bytes of the UTF-8 string.
-              uint32_t caret =
-                  NS_ConvertUTF8toUTF16(Substring(text, 0, selEnd)).Length();
-              dispatcher->SetCaretInPendingComposition(caret, 0);
-            }
-            dispatcher->FlushPendingComposition(status);
-          }));
-      break;
-    }
-
-    case B_INPUT_METHOD_STOPPED: {
-      {
-        MutexAutoLock lock(mLock);
-        mReplyTo = BMessenger();
-      }
-      NS_DispatchToMainThread(NS_NewRunnableFunction([self]() {
-        nsWindow* window = self->mWindow;
-        if (!window || window->Destroyed()) {
-          return;
-        }
-        RefPtr<TextEventDispatcher> dispatcher =
-            window->GetTextEventDispatcher();
-        if (dispatcher && dispatcher->IsComposing() &&
-            NS_SUCCEEDED(dispatcher->BeginNativeInputTransaction())) {
-          nsEventStatus status = nsEventStatus_eIgnore;
-          dispatcher->CommitComposition(status);
-        }
-      }));
-      break;
-    }
-
-    default:
-      break;
+  RefPtr<TextEventDispatcher> dispatcher = GetDispatcher();
+  if (!dispatcher) {
+    return;
   }
+  nsEventStatus status = nsEventStatus_eIgnore;
+
+  if (confirmed || text.IsEmpty()) {
+    // Confirmed text is committed; an empty string means the input method
+    // dropped its text (Escape), which cancels the composition.
+    mCompositionString.Truncate();
+    if (dispatcher->IsComposing() || !text.IsEmpty()) {
+      dispatcher->CommitComposition(status, &text);
+    }
+    return;
+  }
+
+  const uint32_t length = text.Length();
+  int32 selStart = -1, selEnd = -1;
+  aMessage.FindInt32("be:selection", 0, &selStart);
+  aMessage.FindInt32("be:selection", 1, &selEnd);
+  bool hasSelection = selStart >= 0 && selEnd >= selStart;
+  uint32_t selStart16 = hasSelection ? UTF16Offset(utf8, selStart) : length;
+  uint32_t selEnd16 = hasSelection ? UTF16Offset(utf8, selEnd) : length;
+
+  // Clauses, in order, without empty ones (Canna sends some).
+  AutoTArray<std::pair<uint32_t, uint32_t>, 4> clauses;
+  int32 clauseStart, clauseEnd;
+  for (int32 i = 0;
+       aMessage.FindInt32("be:clause_start", i, &clauseStart) == B_OK &&
+       aMessage.FindInt32("be:clause_end", i, &clauseEnd) == B_OK;
+       ++i) {
+    uint32_t start = UTF16Offset(utf8, clauseStart);
+    uint32_t end = UTF16Offset(utf8, clauseEnd);
+    uint32_t last = clauses.IsEmpty() ? 0 : clauses.LastElement().second;
+    start = std::max(start, last);
+    if (end > start) {
+      clauses.AppendElement(std::make_pair(start, end));
+    }
+  }
+
+  // One clause and no selected text is text being typed (raw); otherwise
+  // the input method is converting: the selected clause is the one being
+  // converted, the others are converted already.
+  bool converting = clauses.Length() > 1 || selEnd16 > selStart16;
+
+  dispatcher->SetPendingCompositionString(text);
+  uint32_t offset = 0;
+  auto appendClause = [&](uint32_t aEnd, TextRangeType aType) {
+    if (aEnd > offset) {
+      dispatcher->AppendClauseToPendingComposition(aEnd - offset, aType);
+      offset = aEnd;
+    }
+  };
+  if (clauses.IsEmpty() || !converting) {
+    // Mark the selection (if any) within the raw text.
+    appendClause(selStart16, TextRangeType::eRawClause);
+    appendClause(selEnd16, TextRangeType::eSelectedRawClause);
+    appendClause(length, TextRangeType::eRawClause);
+  } else {
+    for (const auto& clause : clauses) {
+      appendClause(clause.first, TextRangeType::eRawClause);
+      bool selected =
+          clause.first < selEnd16 && clause.second > selStart16;
+      appendClause(clause.second, selected ? TextRangeType::eSelectedClause
+                                           : TextRangeType::eConvertedClause);
+    }
+    appendClause(length, TextRangeType::eRawClause);
+  }
+  dispatcher->SetCaretInPendingComposition(std::min(selEnd16, length), 0);
+
+  mCompositionString = text;
+  dispatcher->FlushPendingComposition(status);
+}
+
+// The input method asks where the composition's characters are (to put its
+// candidate window under the clause being converted): reply with the screen
+// position (top left) and height of each character of the string.
+void HaikuTextInputListener::OnLocationRequest() {
+  IME_LOG("LOCATION_REQUEST, in transaction=%d", mInTransaction);
+  // Some input methods (Canna) ask before sending the string the request is
+  // about: answer after what is already queued.
+  RefPtr<HaikuTextInputListener> self(this);
+  NS_DispatchToMainThread(NS_NewRunnableFunction(
+      [self]() { self->ReplyToLocationRequest(); }));
+}
+
+void HaikuTextInputListener::ReplyToLocationRequest() {
+  if (!mInTransaction || !mReplyTo.IsValid() || !mWindow ||
+      mWindow->Destroyed()) {
+    return;
+  }
+
+  // Each character's rect, from the start of the composition.
+  const uint32_t length = mCompositionString.Length();
+  AutoTArray<LayoutDeviceIntRect, 32> rects;
+  WidgetQueryContentEvent::Options options;
+  options.mRelativeToInsertionPoint = true;
+  for (uint32_t i = 0; i < length; ++i) {
+    WidgetQueryContentEvent query(true, eQueryTextRect, mWindow);
+    query.InitForQueryTextRect(i, 1, options);
+    nsEventStatus status;
+    mWindow->DispatchEvent(&query, status);
+    if (!query.mSucceeded || mWindow->Destroyed()) {
+      IME_LOG("eQueryTextRect(%u) failed", i);
+      break;
+    }
+    rects.AppendElement(query.mReply.mRect);
+  }
+  if (rects.IsEmpty()) {
+    // No composition (yet) or no layout for it: use the caret.
+    WidgetQueryContentEvent query(true, eQueryCaretRect, mWindow);
+    query.InitForQueryCaretRect(0, options);
+    nsEventStatus status;
+    mWindow->DispatchEvent(&query, status);
+    if (!query.mSucceeded || mWindow->Destroyed()) {
+      IME_LOG("eQueryCaretRect failed");
+      return;
+    }
+    rects.AppendElement(query.mReply.mRect);
+  }
+
+  LayoutDeviceIntPoint origin = mWindow->WidgetToScreenOffset();
+  BMessage reply(B_INPUT_METHOD_EVENT);
+  reply.AddInt32("be:opcode", B_INPUT_METHOD_LOCATION_REQUEST);
+  // One entry per character (code point), as BTextView does.
+  uint32_t count = 0;
+  for (uint32_t i = 0; i < std::max<uint32_t>(length, 1); ++i, ++count) {
+    const LayoutDeviceIntRect& r =
+        rects[std::min<uint32_t>(i, rects.Length() - 1)];
+    reply.AddPoint("be:location_reply",
+                   BPoint(r.x + origin.x, r.y + origin.y));
+    reply.AddFloat("be:height_reply", float(std::max<int32_t>(r.height, 1)));
+    if (i + 1 < length && NS_IS_HIGH_SURROGATE(mCompositionString[i])) {
+      ++i;
+    }
+  }
+  IME_LOG("LOCATION_REQUEST reply: %u locations from %u rects, first at "
+          "%d,%d, last at %d,%d", count, uint32_t(rects.Length()),
+          rects[0].x + origin.x, rects[0].y + origin.y,
+          rects.LastElement().x + origin.x, rects.LastElement().y + origin.y);
+  mReplyTo.SendMessage(&reply);
 }
 
 // Haiku's modifier bits already follow the user's keymap (which physical key

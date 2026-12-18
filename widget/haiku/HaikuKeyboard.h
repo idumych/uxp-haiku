@@ -8,7 +8,7 @@
 #include <cstdint>
 #include "mozilla/EventForwards.h"
 #include "mozilla/TextEventDispatcherListener.h"
-#include "mozilla/Mutex.h"
+#include "nsString.h"
 #include "HaikuUtils.h"
 
 class nsWindow;
@@ -17,13 +17,23 @@ namespace mozilla::widget {
 
 mozilla::Modifiers GetGeckoModifiers(int32_t aHaikuModifiers);
 
-// Native text listener: plain key events plus a basic Be input method
-// (B_INPUT_METHOD_EVENT) bridge.
+// Native text listener: plain key events and Haiku's input method protocol.
+//
+// An input method add-on (in the input_server) sends B_INPUT_METHOD_EVENT
+// messages to our B_INPUT_METHOD_AWARE view: B_INPUT_METHOD_STARTED (with
+// "be:reply_to", where we answer), B_INPUT_METHOD_CHANGED ("be:string",
+// "be:clause_start"/"be:clause_end", "be:selection", "be:confirmed"),
+// B_INPUT_METHOD_LOCATION_REQUEST (we reply with the screen position of every
+// character of the string) and B_INPUT_METHOD_STOPPED. They become Gecko
+// composition events here. When Gecko ends a composition itself (a click,
+// a focus change), we commit or cancel it at once and send
+// B_INPUT_METHOD_STOPPED to the input method.
+//
+// Everything here runs on the main thread: the BWindow thread only copies
+// the message and posts it (nsWindow::OnHaikuInputMethodEvent).
 class HaikuTextInputListener final : public TextEventDispatcherListener {
  public:
-  // Thread-safe: the BWindow thread holds references while posting input
-  // method events to the main thread.
-  NS_DECL_THREADSAFE_ISUPPORTS
+  NS_DECL_ISUPPORTS
 
   explicit HaikuTextInputListener(nsWindow* aWindow);
   void Detach();
@@ -37,18 +47,35 @@ class HaikuTextInputListener final : public TextEventDispatcherListener {
       WidgetKeyboardEvent& aKeyboardEvent, uint32_t aIndexOfKeypress,
       void* aData) override {}
 
-  // Called on the BWindow thread with a B_INPUT_METHOD_EVENT.
-  void ProcessInputMethodEvent(BMessage* aMessage);
+  // A B_INPUT_METHOD_EVENT for this window.
+  void HandleInputMethodEvent(const BMessage& aMessage);
+  // The window lost activation: end any composition.
+  void OnWindowDeactivated();
 
  private:
   ~HaikuTextInputListener() = default;
-  void UpdateCaretPosition();  // main thread
+
+  already_AddRefed<TextEventDispatcher> GetDispatcher();
+  void OnStarted(const BMessage& aMessage);
+  void OnChanged(const BMessage& aMessage);
+  void OnLocationRequest();
+  void ReplyToLocationRequest();
+  void OnStopped();
+  // Commits the composition as shown (or cancels it) and tells the input
+  // method to stop.
+  void EndComposition(TextEventDispatcher* aDispatcher, bool aCancel);
 
   nsWindow* mWindow;  // weak, cleared by Detach()
-  mozilla::Mutex mLock;  // guards the fields below (shared with BWindow)
+  // The input method's messenger, from B_INPUT_METHOD_STARTED.
   BMessenger mReplyTo;
-  BPoint mCaretScreenPos;
-  float mCaretHeight;
+  // The current composition string, as the input method sent it.
+  nsString mCompositionString;
+  // Between B_INPUT_METHOD_STARTED and B_INPUT_METHOD_STOPPED. Like
+  // BTextView, other messages are only taken in a transaction: once we have
+  // ended one ourselves, what the input method still sends for it (some
+  // confirm their text when told to stop) is dropped, and so is text it
+  // confirms for another view that just lost the focus.
+  bool mInTransaction;
 };
 
 class HaikuKeyboard {
