@@ -12,12 +12,14 @@ namespace widget {
  * Single launch on Haiku (there is no X11 remoting). Called by XRE early,
  * before the profile is locked.
  *
- * Picks this instance's application signature: the default one, or a
- * per-profile one when -P/-profile is given, or a unique one with
- * -no-remote/MOZ_NO_REMOTE. If an instance with that signature is already
- * running, sends it our command line (B_ARGV_RECEIVED, handled by its
- * HaikuApplication through nsICommandLineRunner) and returns true: the
- * caller should then exit quietly.
+ * Every instance registers under the executable's own signature (its .rdef
+ * sets B_MULTIPLE_LAUNCH), and there is one instance per profile: the
+ * default one, or the one -P/-profile names. If a running instance uses
+ * this launch's profile, sends it our command line (B_ARGV_RECEIVED,
+ * handled by its HaikuApplication through nsICommandLineRunner) and any
+ * files the roster queued for us (B_REFS_RECEIVED), and returns true: the
+ * caller should then exit quietly. -no-remote/MOZ_NO_REMOTE never hands
+ * over; with -profile, later launches for that profile still come to it.
  */
 bool HaikuForwardToRunningInstance(int aArgc, char** aArgv);
 
