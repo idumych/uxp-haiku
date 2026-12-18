@@ -30,8 +30,14 @@ sem_id HaikuApplication::sWidgetsShutDownSem = B_BAD_SEM_ID;
 bool HaikuApplication::sAppAwaitsShutdown = false;
 bool HaikuApplication::sGeckoShutDown = false;
 
-// This instance's signature (see HaikuForwardToRunningInstance).
-static char sSignature[B_MIME_TYPE_LENGTH];
+// This instance's profile, as given on its command line (empty: the default
+// one), and whether it takes no command lines from other launches
+// (-no-remote without a profile). See HaikuForwardToRunningInstance.
+static char sProfileKey[B_PATH_NAME_LENGTH];
+static bool sNoRemote = false;
+
+// Asks a running instance for its profile (reply: "profile", "no-remote").
+static const uint32 kMsgGetProfile = 'UXpr';
 
 // The executable's own resources: app_signature and the UXP:APP_NAME string.
 static void ReadAppIdentity(char* aSignature, char* aName, size_t aNameSize) {
@@ -66,9 +72,6 @@ static char sAppName[64];
 static void EnsureAppIdentity() {
   if (!sBaseSignature[0]) {
     ReadAppIdentity(sBaseSignature, sAppName, sizeof(sAppName));
-    if (!sSignature[0]) {
-      strlcpy(sSignature, sBaseSignature, sizeof(sSignature));
-    }
   }
 }
 
@@ -111,6 +114,61 @@ static bool HasArg(int aArgc, char** aArgv, const char* aName) {
   return false;
 }
 
+// The running instance (not this team) that uses aProfile, if any. Every
+// instance registers under the executable's own signature (B_MULTIPLE_LAUNCH),
+// so ask each of them which profile it uses.
+static team_id FindInstanceFor(const char* aProfile) {
+  BList teams;
+  be_roster->GetAppList(HaikuAppSignature(), &teams);
+  for (int32 i = 0; i < teams.CountItems(); ++i) {
+    team_id team = team_id(addr_t(teams.ItemAt(i)));
+    if (team == team_id(getpid())) {
+      continue;
+    }
+    BMessenger messenger(nullptr, team);
+    BMessage query(kMsgGetProfile);
+    BMessage reply;
+    if (messenger.SendMessage(&query, &reply, 2000000, 2000000) != B_OK ||
+        reply.what != B_REPLY || reply.GetBool("no-remote", true)) {
+      continue;  // another launch still handing over, or -no-remote
+    }
+    if (!strcmp(aProfile, reply.GetString("profile", ""))) {
+      return team;
+    }
+  }
+  return -1;
+}
+
+// Hands what the roster queued for this team to the running instance: when
+// Tracker or another app launches us with files (B_REFS_RECEIVED), they
+// arrive as messages, not on the command line. Our own argv is sent
+// separately; B_READY_TO_RUN comes after the queued messages.
+class ForwardingApplication final : public BApplication {
+ public:
+  ForwardingApplication(const BMessenger& aTarget, status_t* aError)
+      : BApplication(HaikuAppSignature(), aError), mTarget(aTarget) {}
+
+  void DispatchMessage(BMessage* aMessage, BHandler* aHandler) override {
+    switch (aMessage->what) {
+      case B_REFS_RECEIVED:
+        mTarget.SendMessage(aMessage, (BHandler*)nullptr, 5000000);
+        break;
+      case B_ARGV_RECEIVED:
+      case B_SILENT_RELAUNCH:
+        break;
+      case B_READY_TO_RUN:
+        Quit();
+        break;
+      default:
+        BApplication::DispatchMessage(aMessage, aHandler);
+        break;
+    }
+  }
+
+ private:
+  BMessenger mTarget;
+};
+
 bool HaikuForwardToRunningInstance(int aArgc, char** aArgv) {
   EnsureAppIdentity();
   const char* profile = ProfileArg(aArgc, aArgv);
@@ -120,30 +178,17 @@ bool HaikuForwardToRunningInstance(int aArgc, char** aArgv) {
                   HasArg(aArgc, aArgv, "no-remote") ||
                   HasArg(aArgc, aArgv, "new-instance");
 
-  if (profile) {
-    // One instance per profile: hash the profile name/path.
-    uint32_t hash = 5381;
-    for (const char* c = profile; *c; ++c) {
-      hash = hash * 33 + uint8_t(*c);
-    }
-    snprintf(sSignature, sizeof(sSignature), "%s-%08x", HaikuAppSignature(),
-             hash);
-  } else if (separate) {
-    // Never shares: a signature nobody else uses.
-    snprintf(sSignature, sizeof(sSignature), "%s-%d", HaikuAppSignature(),
-             int(getpid()));
-    return false;
-  } else if (HasArg(aArgc, aArgv, "ProfileManager")) {
+  // One instance per profile. -no-remote: don't hand over to another
+  // instance; with -profile, later launches for that profile still come to
+  // this one, without it none do.
+  strlcpy(sProfileKey, profile ? profile : "", sizeof(sProfileKey));
+  sNoRemote = separate && !profile;
+  if (separate || HasArg(aArgc, aArgv, "ProfileManager")) {
     return false;
   }
 
-  if (separate && profile) {
-    // -no-remote -P name: still don't hand off to another instance.
-    return false;
-  }
-
-  team_id team = be_roster->TeamFor(sSignature);
-  if (team < B_OK || team == team_id(getpid())) {
+  team_id team = FindInstanceFor(sProfileKey);
+  if (team < B_OK) {
     return false;
   }
 
@@ -156,10 +201,17 @@ bool HaikuForwardToRunningInstance(int aArgc, char** aArgv) {
   if (getcwd(cwd, sizeof(cwd))) {
     msg.AddString("cwd", cwd);
   }
-  BMessenger target(sSignature, team);
+  BMessenger target(nullptr, team);
   if (target.SendMessage(&msg, (BHandler*)nullptr, 5000000) != B_OK) {
     return false;  // couldn't reach it: start normally
   }
+
+  status_t error = B_ERROR;
+  auto* app = new ForwardingApplication(target, &error);
+  if (error == B_OK) {
+    app->Run();
+  }
+  delete app;
   be_roster->ActivateApp(team);
   return true;
 }
@@ -215,8 +267,7 @@ void HaikuApplication::NotifyGeckoExited() {
 }
 
 int32 HaikuApplication::AppThreadFunc(void*) {
-  EnsureAppIdentity();
-  auto* app = new HaikuApplication(sSignature);
+  auto* app = new HaikuApplication(HaikuAppSignature());
   sInstance = app;
   app->mThread = find_thread(nullptr);
   app->Run();
@@ -237,8 +288,28 @@ void HaikuApplication::ReadyToRun() {
   }
 }
 
+void HaikuApplication::DispatchMessage(BMessage* aMessage,
+                                       BHandler* aHandler) {
+  // Before ReadyToRun, B_ARGV_RECEIVED is our own command line (XRE handles
+  // it). libbe builds it from __libc_argc/__libc_argv after XRE has removed
+  // the arguments it used (-profile, -no-remote...) from that same argv, so
+  // it can be short of strings and libbe would print "Error parsing
+  // B_ARGV_RECEIVED message". Drop it here.
+  if (aMessage->what == B_ARGV_RECEIVED && !sReady) {
+    return;
+  }
+  BApplication::DispatchMessage(aMessage, aHandler);
+}
+
 void HaikuApplication::MessageReceived(BMessage* aMessage) {
   switch (aMessage->what) {
+    case kMsgGetProfile: {
+      BMessage reply(B_REPLY);
+      reply.AddString("profile", sProfileKey);
+      reply.AddBool("no-remote", sNoRemote);
+      aMessage->SendReply(&reply);
+      break;
+    }
     case B_COLORS_UPDATED:
       nsAppShell::DispatchThemeChanged();
       break;
@@ -281,7 +352,7 @@ void HaikuApplication::RefsReceived(BMessage* aMessage) {
 }
 
 void HaikuApplication::ArgvReceived(int32 aArgc, char** aArgv) {
-  // Before ReadyToRun this is our own command line, which XRE handles.
+  // Before ReadyToRun this is our own command line (see DispatchMessage).
   // Afterwards it comes from another launch (HaikuForwardToRunningInstance
   // or BRoster::Launch by another app): open it here.
   if (!sReady || aArgc <= 1 || !aArgv) {

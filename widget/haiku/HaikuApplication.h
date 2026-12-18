@@ -21,6 +21,7 @@ class HaikuApplication final : public BApplication {
   ~HaikuApplication() override;
 
   void ReadyToRun() override;
+  void DispatchMessage(BMessage* aMessage, BHandler* aHandler) override;
   void MessageReceived(BMessage* aMessage) override;
   void RefsReceived(BMessage* aMessage) override;
   void ArgvReceived(int32 aArgc, char** aArgv) override;
