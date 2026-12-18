@@ -4,3 +4,17 @@
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 FINAL_TARGET_FILES.fonts += ['TwemojiMozilla.ttf']
+
+# Haiku's base install has Noto only for Latin, Greek, Cyrillic, Thai and
+# CJK (the "noto" and "noto_sans_cjk_jp" packages), so pages in these
+# scripts drew boxes. See noto/README.txt.
+if CONFIG['MOZ_WIDGET_TOOLKIT'] == 'haiku':
+    FINAL_TARGET_FILES.fonts += [
+        'noto/NotoSansArabic-Bold.ttf',
+        'noto/NotoSansArabic-Regular.ttf',
+        'noto/NotoSansDevanagari-Bold.ttf',
+        'noto/NotoSansDevanagari-Regular.ttf',
+        'noto/NotoSansHebrew-Bold.ttf',
+        'noto/NotoSansHebrew-Regular.ttf',
+        'noto/OFL.txt',
+    ]
