@@ -430,7 +430,7 @@ void nsPluginTag::InitMime(const char* const* aMimeTypes,
   }
 }
 
-#if !defined(XP_WIN) && !defined(XP_MACOSX)
+#if !defined(XP_WIN) && !defined(XP_MACOSX) && !defined(XP_HAIKU)
 static nsresult ConvertToUTF8(nsIUnicodeDecoder *aUnicodeDecoder,
                               nsAFlatCString& aString)
 {
@@ -454,7 +454,8 @@ static nsresult ConvertToUTF8(nsIUnicodeDecoder *aUnicodeDecoder,
 
 nsresult nsPluginTag::EnsureMembersAreUTF8()
 {
-#if defined(XP_WIN) || defined(XP_MACOSX)
+#if defined(XP_WIN) || defined(XP_MACOSX) || defined(XP_HAIKU)
+  // Haiku file names and plugin resources are always UTF-8.
   return NS_OK;
 #else
   nsresult rv;
