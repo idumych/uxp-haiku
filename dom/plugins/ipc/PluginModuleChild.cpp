@@ -1080,6 +1080,9 @@ _getvalue(NPP aNPP,
 #if defined(MOZ_WIDGET_GTK)
             *static_cast<NPNToolkitType*>(aValue) = NPNVGtk2;
             return NPERR_NO_ERROR;
+#elif defined(XP_HAIKU)
+            *static_cast<NPNToolkitType*>(aValue) = NPNVHaiku;
+            return NPERR_NO_ERROR;
 #endif
             return NPERR_GENERIC_ERROR;
 
