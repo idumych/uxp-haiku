@@ -1909,6 +1909,8 @@ _getvalue(NPP npp, NPNVariable variable, void *result)
   case NPNVToolkit: {
 #ifdef MOZ_WIDGET_GTK
     *((NPNToolkitType*)result) = NPNVGtk2;
+#elif defined(XP_HAIKU)
+    *((NPNToolkitType*)result) = NPNVHaiku;
 #endif
 
     if (*(NPNToolkitType*)result)
@@ -1940,7 +1942,7 @@ _getvalue(NPP npp, NPNVariable variable, void *result)
 
   case NPNVSupportsWindowless: {
 #if defined(XP_WIN) || defined(XP_MACOSX) || \
-    (defined(MOZ_X11) && defined(MOZ_WIDGET_GTK))
+    (defined(MOZ_X11) && defined(MOZ_WIDGET_GTK)) || defined(XP_HAIKU)
     *(NPBool*)result = true;
 #else
     *(NPBool*)result = false;
@@ -2136,7 +2138,9 @@ _setvalue(NPP npp, NPPVariable variable, void *result)
     // actual pointer value is checked rather than its content
     // when passing booleans
     case NPPVpluginWindowBool: {
-#ifdef XP_MACOSX
+#if defined(XP_MACOSX) || defined(XP_HAIKU)
+      // Haiku: there are no native child windows for plugins, so every
+      // plugin is windowless (nsNPAPIPluginInstance starts out windowless).
       // This setting doesn't apply to OS X (only to Windows and Unix/Linux).
       // See https://developer.mozilla.org/En/NPN_SetValue#section_5.  Return
       // NPERR_NO_ERROR here to conform to other browsers' behavior on OS X

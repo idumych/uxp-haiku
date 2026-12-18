@@ -62,7 +62,12 @@ NS_IMPL_ISUPPORTS(nsNPAPIPluginInstance, nsIAudioChannelAgentCallback)
 nsNPAPIPluginInstance::nsNPAPIPluginInstance()
   : mDrawingModel(kDefaultDrawingModel)
   , mRunning(NOT_STARTED)
+#ifdef XP_HAIKU
+  // Haiku has windowless plugins only (see NPPVpluginWindowBool).
+  , mWindowless(true)
+#else
   , mWindowless(false)
+#endif
   , mTransparent(false)
   , mCached(false)
   , mUsesDOMForCursor(false)

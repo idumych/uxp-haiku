@@ -32,6 +32,9 @@ using mozilla::gfx::SharedDIBSurface;
 #endif
 #include "gfxSharedImageSurface.h"
 #include "gfxUtils.h"
+#ifdef XP_HAIKU
+#include <interface/GraphicsDefs.h>
+#endif
 #include "gfxAlphaRecovery.h"
 
 #include "mozilla/ArrayUtils.h"
@@ -422,6 +425,10 @@ PluginInstanceChild::NPN_GetValue(NPNVariable aVar,
 #elif defined(OS_WIN)
     case NPNVToolkit:
         return NPERR_GENERIC_ERROR;
+#elif defined(XP_HAIKU)
+    case NPNVToolkit:
+        *((NPNToolkitType*)aValue) = NPNVHaiku;
+        return NPERR_NO_ERROR;
 #endif
     case NPNVprivateModeBool: {
         bool v = false;
@@ -954,6 +961,14 @@ PluginInstanceChild::AnswerNPP_HandleEvent(const NPRemoteEvent& event,
 
     *handled = WinlessHandleEvent(evcopy);
     return true;
+#endif
+
+#ifdef XP_HAIKU
+    // Only PaintRectToPlatformSurface draws, with a drawable of its own.
+    if (evcopy.type == NPHaikuDrawEvent) {
+        *handled = false;
+        return true;
+    }
 #endif
 
     // XXX A previous call to mPluginIface->event might block, e.g. right click
@@ -3809,6 +3824,33 @@ PluginInstanceChild::PaintRectToPlatformSurface(const nsIntRect& aRect,
     ::SelectClipRgn((HDC) mWindow.window, nullptr);
     ::IntersectClipRect((HDC) mWindow.window, rect.left, rect.top, rect.right, rect.bottom);
     mPluginIface->event(&mData, reinterpret_cast<void*>(&paintEvent));
+#elif defined(XP_HAIKU)
+    // Haiku: the plugin draws straight into the shared-memory image surface
+    // that ShowPluginFrame hands to the browser (see NPHaikuDrawable in
+    // npapi.h). X8R8G8B8 and A8R8G8B8 are B_RGB32 and B_RGBA32 in memory.
+    if (aSurface->GetType() != gfxSurfaceType::Image) {
+        NS_RUNTIMEABORT("Haiku plugins draw into image surfaces only.");
+    }
+    gfxImageSurface* image = static_cast<gfxImageSurface*>(aSurface);
+    NPHaikuDrawable drawable;
+    drawable.bits = image->Data();
+    drawable.bytesPerRow = image->Stride();
+    drawable.width = image->GetSize().width;
+    drawable.height = image->GetSize().height;
+    drawable.colorSpace =
+        image->Format() == SurfaceFormat::A8R8G8B8_UINT32 ? B_RGBA32 : B_RGB32;
+
+    NPEvent paintEvent;
+    memset(&paintEvent, 0, sizeof(paintEvent));
+    paintEvent.type = NPHaikuDrawEvent;
+    paintEvent.drawable = &drawable;
+    paintEvent.updateRect.left = aRect.x;
+    paintEvent.updateRect.top = aRect.y;
+    paintEvent.updateRect.right = aRect.XMost();
+    paintEvent.updateRect.bottom = aRect.YMost();
+    image->Flush();
+    mPluginIface->event(&mData, reinterpret_cast<void*>(&paintEvent));
+    image->MarkDirty();
 #else
     NS_RUNTIMEABORT("Surface type not implemented.");
 #endif

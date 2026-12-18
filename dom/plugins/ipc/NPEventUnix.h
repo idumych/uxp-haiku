@@ -63,6 +63,10 @@ struct ParamTraits<mozilla::plugins::NPRemoteEvent>     // synonym for XEvent
 #ifdef MOZ_X11
         SetXDisplay(aResult->event);
 #endif
+#ifdef XP_HAIKU
+        // The drawable is only meaningful in the process that made it.
+        aResult->event.drawable = nullptr;
+#endif
         return true;
     }
 

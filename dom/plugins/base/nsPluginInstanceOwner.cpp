@@ -87,6 +87,10 @@ static NS_DEFINE_CID(kAppShellCID, NS_APPSHELL_CID);
 #include <gtk/gtk.h>
 #endif
 
+#ifdef XP_HAIKU
+#include <interface/InterfaceDefs.h>
+#endif
+
 using namespace mozilla;
 using namespace mozilla::dom;
 using namespace mozilla::layers;
@@ -1849,6 +1853,63 @@ nsPluginInstanceOwner::HandleEvent(nsIDOMEvent* aEvent)
   return NS_OK;
 }
 
+#ifdef XP_HAIKU
+// The Interface Kit's modifier bits for a Gecko event (the reverse of the
+// Haiku widget's GetGeckoModifiers).
+static uint32_t HaikuModifiers(const WidgetInputEvent& anEvent)
+{
+  uint32_t modifiers = 0;
+  if (anEvent.IsShift()) modifiers |= B_SHIFT_KEY;
+  if (anEvent.IsAlt()) modifiers |= B_COMMAND_KEY;
+  if (anEvent.IsControl()) modifiers |= B_CONTROL_KEY;
+  if (anEvent.IsAltGraph()) modifiers |= B_OPTION_KEY;
+  if (anEvent.IsCapsLocked()) modifiers |= B_CAPS_LOCK;
+  if (anEvent.IsNumLocked()) modifiers |= B_NUM_LOCK;
+  if (anEvent.IsScrollLocked()) modifiers |= B_SCROLL_LOCK;
+  return modifiers;
+}
+
+// B_KEY_DOWN's "bytes" for a key event: the character, or the Interface
+// Kit's code for a function key.
+static void HaikuKeyBytes(const WidgetKeyboardEvent& aEvent, char aBytes[8])
+{
+  memset(aBytes, 0, 8);
+  if (aEvent.mKeyNameIndex == KEY_NAME_INDEX_USE_STRING) {
+    NS_ConvertUTF16toUTF8 utf8(aEvent.mKeyValue);
+    if (utf8.Length() < 8) {
+      memcpy(aBytes, utf8.get(), utf8.Length());
+    }
+    return;
+  }
+  char code = 0;
+  switch (aEvent.mKeyNameIndex) {
+    case KEY_NAME_INDEX_Enter: code = B_ENTER; break;
+    case KEY_NAME_INDEX_Backspace: code = B_BACKSPACE; break;
+    case KEY_NAME_INDEX_Tab: code = B_TAB; break;
+    case KEY_NAME_INDEX_Escape: code = B_ESCAPE; break;
+    case KEY_NAME_INDEX_ArrowLeft: code = B_LEFT_ARROW; break;
+    case KEY_NAME_INDEX_ArrowRight: code = B_RIGHT_ARROW; break;
+    case KEY_NAME_INDEX_ArrowUp: code = B_UP_ARROW; break;
+    case KEY_NAME_INDEX_ArrowDown: code = B_DOWN_ARROW; break;
+    case KEY_NAME_INDEX_Insert: code = B_INSERT; break;
+    case KEY_NAME_INDEX_Delete: code = B_DELETE; break;
+    case KEY_NAME_INDEX_Home: code = B_HOME; break;
+    case KEY_NAME_INDEX_End: code = B_END; break;
+    case KEY_NAME_INDEX_PageUp: code = B_PAGE_UP; break;
+    case KEY_NAME_INDEX_PageDown: code = B_PAGE_DOWN; break;
+    case KEY_NAME_INDEX_F1: case KEY_NAME_INDEX_F2: case KEY_NAME_INDEX_F3:
+    case KEY_NAME_INDEX_F4: case KEY_NAME_INDEX_F5: case KEY_NAME_INDEX_F6:
+    case KEY_NAME_INDEX_F7: case KEY_NAME_INDEX_F8: case KEY_NAME_INDEX_F9:
+    case KEY_NAME_INDEX_F10: case KEY_NAME_INDEX_F11: case KEY_NAME_INDEX_F12:
+      code = B_FUNCTION_KEY;
+      break;
+    default:
+      break;
+  }
+  aBytes[0] = code;
+}
+#endif
+
 #ifdef MOZ_X11
 static unsigned int XInputEventState(const WidgetInputEvent& anEvent)
 {
@@ -2327,6 +2388,108 @@ nsEventStatus nsPluginInstanceOwner::ProcessEvent(const WidgetGUIEvent& anEvent)
                            NS_PLUGIN_CALL_SAFE_TO_REENTER_GECKO);
     if (response == kNPEventHandled)
       rv = nsEventStatus_eConsumeNoDefault;
+  }
+#endif
+
+#ifdef XP_HAIKU
+  // Haiku: windowless plugins only; see NPEvent in npapi.h.
+  NPEvent pluginEvent;
+  memset(&pluginEvent, 0, sizeof(pluginEvent));
+
+  switch (anEvent.mClass) {
+    case eMouseEventClass:
+    case eWheelEventClass:
+      {
+        if (anEvent.mClass == eMouseEventClass) {
+          switch (anEvent.mMessage) {
+            case eMouseDown: pluginEvent.type = NPHaikuMouseDownEvent; break;
+            case eMouseUp: pluginEvent.type = NPHaikuMouseUpEvent; break;
+            case eMouseMove: pluginEvent.type = NPHaikuMouseMovedEvent; break;
+            case eMouseOver: pluginEvent.type = NPHaikuMouseEnteredEvent; break;
+            case eMouseOut: pluginEvent.type = NPHaikuMouseExitedEvent; break;
+            default:
+              // Clicks: the plugin gets the button down and up events.
+              return rv;
+          }
+        } else if (anEvent.mMessage == eWheel) {
+          pluginEvent.type = NPHaikuMouseWheelEvent;
+        } else {
+          return rv;
+        }
+
+        // The pointer relative to the plugin's top-left corner.
+        const nsPresContext* presContext = mPluginFrame->PresContext();
+        nsPoint appPoint =
+          nsLayoutUtils::GetEventCoordinatesRelativeTo(&anEvent, mPluginFrame) -
+          mPluginFrame->GetContentRectRelativeToSelf().TopLeft();
+        pluginEvent.x = presContext->AppUnitsToDevPixels(appPoint.x);
+        pluginEvent.y = presContext->AppUnitsToDevPixels(appPoint.y);
+
+        const WidgetMouseEventBase& mouseEvent = *anEvent.AsMouseEventBase();
+        pluginEvent.modifiers = HaikuModifiers(mouseEvent);
+        // Gecko's button flags (left 1, right 2, middle 4) are the Interface
+        // Kit's B_PRIMARY/SECONDARY/TERTIARY_MOUSE_BUTTON.
+        pluginEvent.buttons = uint32_t(mouseEvent.buttons) & 0x1f;
+        switch (mouseEvent.button) {
+          case WidgetMouseEvent::eMiddleButton: pluginEvent.button = 4; break;
+          case WidgetMouseEvent::eRightButton: pluginEvent.button = 2; break;
+          default: pluginEvent.button = 1; break;
+        }
+
+        if (anEvent.mClass == eMouseEventClass) {
+          pluginEvent.clicks = int32_t(anEvent.AsMouseEvent()->mClickCount);
+        } else {
+          // In wheel notches, as in B_MOUSE_WHEEL_CHANGED (down/right > 0).
+          const WidgetWheelEvent* wheel = anEvent.AsWheelEvent();
+          double dx = wheel->mDeltaX, dy = wheel->mDeltaY;
+          if (wheel->mDeltaMode == nsIDOMWheelEvent::DOM_DELTA_PIXEL) {
+            dx /= 16; dy /= 16;
+          } else if (wheel->mDeltaMode == nsIDOMWheelEvent::DOM_DELTA_PAGE) {
+            dx *= 3; dy *= 3;
+          }
+          pluginEvent.wheelDeltaX = float(dx);
+          pluginEvent.wheelDeltaY = float(dy);
+        }
+      }
+      break;
+
+    case eKeyboardEventClass:
+      {
+        const WidgetKeyboardEvent& keyEvent = *anEvent.AsKeyboardEvent();
+        if (anEvent.mMessage == eKeyDown) {
+          pluginEvent.type = NPHaikuKeyDownEvent;
+        } else if (anEvent.mMessage == eKeyUp) {
+          pluginEvent.type = NPHaikuKeyUpEvent;
+        } else {
+          return rv;
+        }
+        pluginEvent.modifiers = HaikuModifiers(keyEvent);
+        // The Haiku widget puts the raw key code in mPluginEvent.
+        const int32_t* rawKey =
+          static_cast<const int32_t*>(keyEvent.mPluginEvent);
+        pluginEvent.key = rawKey ? *rawKey : 0;
+        HaikuKeyBytes(keyEvent, pluginEvent.bytes);
+      }
+      break;
+
+    default:
+      if (anEvent.mMessage == eFocus) {
+        pluginEvent.type = NPHaikuFocusInEvent;
+      } else if (anEvent.mMessage == eBlur) {
+        pluginEvent.type = NPHaikuFocusOutEvent;
+      }
+      break;
+  }
+
+  if (!pluginEvent.type) {
+    return rv;
+  }
+
+  int16_t response = kNPEventNotHandled;
+  mInstance->HandleEvent(&pluginEvent, &response,
+                         NS_PLUGIN_CALL_SAFE_TO_REENTER_GECKO);
+  if (response == kNPEventHandled) {
+    rv = nsEventStatus_eConsumeNoDefault;
   }
 #endif
 
